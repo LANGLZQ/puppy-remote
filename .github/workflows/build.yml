@@ -1,0 +1,29 @@
+name: 打包软件
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 装依赖
+        run: pip install Pillow pyinstaller
+      - name: 跑测试
+        run: python -m unittest discover -s tests -v
+      - name: 打包
+        run: python build.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 小狗远程-${{ matrix.os }}
+          path: dist/*
