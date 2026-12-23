@@ -25,7 +25,7 @@ def _confirm(peer: dict):
     if ans == "y":
         return set(PERMISSIONS)
     if ans == "r":
-        return {"view"}
+        return {"view", "chat"}
     return None
 
 
@@ -63,6 +63,10 @@ def main(argv=None) -> int:
     h.add_argument("--port", type=int, default=47821)
     h.add_argument("--readonly", action="store_true")
     h.add_argument("--receive-dir", default="")
+    h.add_argument("--trusted", action="append", default=[],
+                   help="可信设备指纹（可重复；非空时只允许名单内设备）")
+    h.add_argument("--file-root", default="",
+                   help="文件浏览共享根目录（默认接收目录，根外不可见）")
     h.add_argument("--quality", default="auto",
                    choices=["auto", "smooth", "balanced", "hd"],
                    help="默认画质档位")
@@ -77,6 +81,9 @@ def main(argv=None) -> int:
                    help="画质档位：流畅/均衡/高清")
     c.add_argument("--display", type=int, default=None,
                    help="选择对方显示器序号（见连接时打印的列表）")
+    c.add_argument("--chat", default="", help="连接后发一条会话聊天")
+    c.add_argument("--list-files", default=None, metavar="相对路径",
+                   help="浏览对方共享目录（如 '' 或 sub）后退出画面等待")
     c.add_argument("--record", default="",
                    help="把画面录制到本地 .puprec 文件（会通知被控端）")
     args = p.parse_args(argv)
@@ -162,11 +169,14 @@ def main(argv=None) -> int:
             print(json.dumps(e, ensure_ascii=False))
         return 0
     if cmd == "host":
-        cfg = HostConfig(port=args.port, quality_profile=args.quality)
+        cfg = HostConfig(port=args.port, quality_profile=args.quality,
+                         trusted_fingerprints=tuple(args.trusted))
         if args.readonly:
-            cfg.permissions = ("view",)
+            cfg.permissions = ("view", "chat")
         if args.receive_dir:
             cfg.receive_dir = Path(args.receive_dir)
+        if args.file_root:
+            cfg.file_root = Path(args.file_root)
         host = RemoteHost(cfg, confirm=_confirm)
         host.start()
         print(f"设备码：{host.device_code}\n验证码：{host.code.code}"
@@ -199,6 +209,20 @@ def main(argv=None) -> int:
         if args.clipboard:
             client.send_clipboard(args.clipboard)
             print("剪贴板已发送")
+        if args.chat:
+            client.send_chat(args.chat)
+            print("聊天已发送（内容不落盘）")
+        if args.list_files is not None:
+            try:
+                listing = client.list_remote_files(args.list_files)
+                print(f"对方共享目录 /{listing['path']}:")
+                for e in listing["entries"]:
+                    print(("📁 " if e["dir"] else "📄 ") + e["name"]
+                          + ("" if e["dir"] else f"  {e['size']} 字节"))
+                if not listing["entries"]:
+                    print("（空目录）")
+            except (PermissionError, TimeoutError) as e:
+                print(f"目录浏览失败：{e}", file=sys.stderr)
         if args.send_file:
             def _qprogress(task, snap):
                 print(f"队列 {task['name']} {snap['percent']:.0f}%")
@@ -230,7 +254,7 @@ def main(argv=None) -> int:
                           f"{len(payload)} 字节")
                 elif msg.get("type") in ("file_ack", "clipboard_ack",
                                          "quality_ack", "display_ack",
-                                         "error"):
+                                         "chat_ack", "error"):
                     print(msg)
         except (TimeoutError, OSError) as e:
             print(f"（画面接收结束：{e}）")

@@ -15,7 +15,8 @@ from .v12 import TransferQueue
 from .input_inject import doctor
 
 PERM_LABELS = {"view": "看画面", "control": "键鼠控制（能操作本机！）",
-               "clipboard": "剪贴板", "files": "文件传输"}
+               "clipboard": "剪贴板", "files": "文件传输",
+               "chat": "会话聊天"}
 QUALITY_LABELS = {"自动": "auto", "流畅": "smooth",
                   "均衡": "balanced", "高清": "hd"}
 
@@ -23,7 +24,7 @@ QUALITY_LABELS = {"自动": "auto", "流畅": "smooth",
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("小狗远程 v1.2.0")
+        self.title("小狗远程 v1.3.0")
         self.geometry("980x700")
         self.dark = False
         self.host: RemoteHost | None = None
@@ -119,6 +120,24 @@ class App(tk.Tk):
         self.host_state = ttk.Label(f, text="", foreground="#922b21",
                                     font=("", 11, "bold"))
         self.host_state.pack(pady=4)
+        crow = ttk.Frame(f); crow.pack(fill="x", padx=8, pady=4)
+        ttk.Label(crow, text="会话聊天").pack(side="left")
+        self.host_chat_var = tk.StringVar()
+        ttk.Entry(crow, textvariable=self.host_chat_var).pack(
+            side="left", fill="x", expand=True, padx=4)
+        ttk.Button(crow, text="发送", command=self._host_send_chat).pack(
+            side="left")
+        self.host_chat_list = tk.Listbox(f, height=4)
+        self.host_chat_list.pack(fill="x", padx=8)
+        self._host_chat_seen = 0
+
+    def _host_send_chat(self):
+        text = self.host_chat_var.get().strip()
+        if text and self.host and self.host.send_chat(text):
+            self.host_chat_list.insert("end", f"我：{text}")
+            self.host_chat_var.set("")
+        elif text:
+            messagebox.showwarning("会话聊天", "还没有已连接的会话")
 
     def _confirm_cb(self, peer):
         """在 host 线程被调用：投递到 GUI 线程等用户点选。"""
@@ -320,6 +339,16 @@ class App(tk.Tk):
         self.queue_list = tk.Listbox(f, height=3)
         self.queue_list.pack(fill="x", padx=8)
         self._refresh_queue()
+        crow = ttk.Frame(f); crow.pack(fill="x", padx=8, pady=4)
+        ttk.Label(crow, text="会话聊天").pack(side="left")
+        self.chat_var = tk.StringVar()
+        ttk.Entry(crow, textvariable=self.chat_var).pack(
+            side="left", fill="x", expand=True, padx=4)
+        ttk.Button(crow, text="发送", command=self._send_chat).pack(side="left")
+        ttk.Button(crow, text="浏览对方共享目录",
+                   command=self._list_remote_files).pack(side="left", padx=4)
+        self.chat_list = tk.Listbox(f, height=3)
+        self.chat_list.pack(fill="x", padx=8)
 
     def _refresh_book(self):
         self._book_entries = self.book.list()
@@ -527,9 +556,13 @@ class App(tk.Tk):
                     self._frame_q.put_nowait((msg, payload))
                 except queue.Full:
                     pass
+            elif msg.get("type") == "chat":
+                text = payload.decode("utf-8", "replace")
+                self.after(0, lambda t=text, m=msg: self.chat_list.insert(
+                    "end", f"{m.get('from', '对方')}：{t}"))
             elif msg.get("type") in ("error", "quality_ack", "display_ack",
                                      "privacy_ack", "file_ack",
-                                     "recording_ack", "locked"):
+                                     "recording_ack", "locked", "chat_ack"):
                 self.after(0, lambda m=msg: self._on_ack(m))
 
     def _on_ack(self, msg):
@@ -584,6 +617,29 @@ class App(tk.Tk):
         if text and self.client.send_clipboard(text):
             self.status.config(text="剪贴板已发送")
 
+    def _send_chat(self):
+        text = self.chat_var.get().strip()
+        if not text or not self.client:
+            return
+        try:
+            if self.client.send_chat(text):
+                self.chat_list.insert("end", f"我：{text}")
+                self.chat_var.set("")
+        except ValueError as e:
+            messagebox.showwarning("会话聊天", str(e))
+    def _list_remote_files(self):
+        if not self.client:
+            return
+        def work():
+            try:
+                listing = self.client.list_remote_files("")
+                lines = [("📁 " if e["dir"] else "📄 ") + e["name"]
+                         for e in listing["entries"]] or ["（共享目录为空）"]
+            except Exception as e:
+                lines = [f"浏览失败：{e}"]
+            self.after(0, lambda: [self.chat_list.insert("end", x)
+                                   for x in lines])
+        threading.Thread(target=work, daemon=True).start()
     def _send_file(self):
         if not self.client:
             return
@@ -709,7 +765,8 @@ class App(tk.Tk):
                                            if v.get()})).pack(
             side="left", padx=4)
         ttk.Button(row, text="只读看画面",
-                   command=lambda: finish({"view"})).pack(side="left", padx=4)
+                   command=lambda: finish({"view", "chat"})).pack(
+            side="left", padx=4)
         ttk.Button(row, text="拒绝",
                    command=lambda: finish(None)).pack(side="left", padx=4)
         dlg.protocol("WM_DELETE_WINDOW", lambda: finish(None))
@@ -728,6 +785,11 @@ class App(tk.Tk):
             if self.host.peer_recording:
                 notes.append("● 对方正在录制画面")
             self.host_state.config(text=" · ".join(notes))
+            while self._host_chat_seen < len(self.host.received_chats):
+                c = self.host.received_chats[self._host_chat_seen]
+                self._host_chat_seen += 1
+                self.host_chat_list.insert(
+                    "end", f"{c['from']}：{c['text']}")
         if self.client:
             if self._poll_count % 10 == 0:  # 约每 2 秒测一次延迟
                 try:

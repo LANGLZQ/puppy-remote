@@ -41,7 +41,8 @@ MAGIC = "puppy-remote/1"
 MAX_CLIPBOARD = 200_000
 MAX_FILE = 512 * 1024 * 1024
 CHUNK = 256 * 1024
-PERMISSIONS = ("view", "control", "clipboard", "files")
+PERMISSIONS = ("view", "control", "clipboard", "files", "chat")
+MAX_CHAT = 2000
 
 
 # ---------- 日志 ----------
@@ -392,6 +393,35 @@ def discover(timeout: float = 2.0, port: int = DISCOVERY_PORT) -> list[dict]:
     return list(found.values())
 
 
+def normalize_fingerprint(fp: str) -> str:
+    return "".join(str(fp or "").split()).replace(":", "").lower()
+
+def list_shared_dir(root, rel: str = "", limit: int = 500) -> dict:
+    """双栏文件浏览的被控端目录列表（学 AnyDesk/CrossDesk File Manager）：
+    严格限制在共享根目录内，.. 穿越/符号链接逃逸一律拒绝；
+    只返回名称/类型/大小，不返回根外绝对路径。"""
+    root = Path(root).resolve()
+    rel = str(rel or "").replace("\\", "/").strip("/")
+    target = (root / rel).resolve() if rel else root
+    if target != root and root not in target.parents:
+        raise ValueError("路径超出共享目录，已拒绝")
+    if not target.is_dir():
+        raise ValueError("目录不存在")
+    entries = []
+    for child in sorted(target.iterdir(),
+                        key=lambda c: (not c.is_dir(), c.name.lower())):
+        try:
+            is_dir = child.is_dir()
+            entries.append({"name": child.name, "dir": is_dir,
+                            "size": 0 if is_dir else child.stat().st_size})
+        except OSError:
+            continue
+        if len(entries) >= limit:
+            break
+    return {"path": "" if target == root else
+            target.relative_to(root).as_posix(),
+            "entries": entries, "truncated": len(entries) >= limit}
+
 # ---------- 会话 ----------
 @dataclass
 class HostConfig:
@@ -404,6 +434,8 @@ class HostConfig:
     privacy_supported: bool | None = None  # None=按平台探测
     receive_dir: Path = field(
         default_factory=lambda: Path.home() / "Downloads" / "puppy-remote")
+    trusted_fingerprints: tuple = ()  # 非空=只允许名单内指纹（学 RustDesk ID 白名单）
+    file_root: Path | None = None     # 文件浏览共享根，None=receive_dir
     unattended_password: str = ""  # 默认关；开启=固定密码免确认（高风险）
 
 
@@ -423,6 +455,9 @@ class RemoteHost:
         self.frame_source = frame_source  # callable(seq)->(jpeg,(w,h)) 测试注入
         self.clipboard = ClipboardSync()
         self.received_clipboard: list[str] = []
+        self.received_chats: list[dict] = []
+        self._channel = None
+        self._peer_name = ""
         self.received_files: list[Path] = []
         self._srv: socket.socket | None = None
         self._stop = threading.Event()
@@ -570,7 +605,8 @@ class RemoteHost:
                 "privacy_supported": self.privacy_available()[0],
                 "audio": audio_support(),
                 "features": ["quality", "multi_display", "recording",
-                             "privacy", "stats", "file_resume"]})
+                             "privacy", "stats", "file_resume",
+                             "chat", "file_list"]})
             auth = self._recv_line(conn)
             transcript = (nonce + hello.get("name", "")
                           + auth.get("identity_pub", "")).encode()
@@ -588,9 +624,23 @@ class RemoteHost:
                              peer=hello.get("name"))
                 self._send_line(conn, {"ok": False, "error": reason})
                 return
+            # 指纹由对方身份公钥派生校验，不信任自报值（防冒充可信设备）
+            try:
+                peer_fp = secure.fingerprint_of(
+                    bytes.fromhex(auth.get("identity_pub", "")))
+            except ValueError:
+                peer_fp = ""
             peer = {"name": hello.get("name", "未知设备"), "ip": addr[0],
-                    "fingerprint": auth.get("fingerprint", ""),
+                    "fingerprint": peer_fp,
                     "requested": auth.get("permissions", list(PERMISSIONS))}
+            trusted = {normalize_fingerprint(f) for f in
+                       self.config.trusted_fingerprints if str(f).strip()}
+            if trusted and normalize_fingerprint(peer_fp) not in trusted:
+                self.log.add("trusted_rejected", ip=addr[0],
+                             peer=peer["name"], fingerprint=peer_fp)
+                self._send_line(conn, {"ok": False, "error":
+                    "不在被控端可信设备名单内，连接已拒绝"})
+                return
             granted = set(self.config.permissions)
             if self.config.require_confirm and not unattended:
                 if self.confirm is None:
@@ -610,12 +660,15 @@ class RemoteHost:
             self._send_line(conn, {"ok": True,
                                    "permissions": sorted(granted)})
             self._session_sock = conn
+            self._channel = channel
+            self._peer_name = peer["name"]
             self.log.add("session_start", permissions=sorted(granted),
                          unattended=unattended, **peer)
             self._session(channel, granted)
             if self.privacy_on:
                 self.set_privacy(False, source="session_end")
             self.peer_recording = False
+            self._channel = None
             self.log.add("session_end", peer=peer["name"])
         except (OSError, ValueError, KeyError, ConnectionError) as e:
             self.log.add("session_error", ip=addr[0], error=str(e)[:200])
@@ -626,6 +679,17 @@ class RemoteHost:
                 pass
             if self._session_sock is conn:
                 self._session_sock = None
+
+    def send_chat(self, text: str) -> bool:
+        """被控端在已确认会话内回消息（学 AnyDesk/TeamViewer 会话聊天）。
+        聊天内容不落盘、不进日志。"""
+        text = str(text or "").strip()[:MAX_CHAT]
+        if not text or self._channel is None:
+            return False
+        self._channel.send_msg({"type": "chat",
+                                "from": self.config.name},
+                               text.encode())
+        return True
 
     def _session(self, channel: secure.SecureChannel, granted: set) -> None:
         quality = AdaptiveQuality(profile=self.config.quality_profile)
@@ -738,6 +802,33 @@ class RemoteHost:
                                       "error": "未授予文件权限"})
                     continue
                 self._receive_file(channel, msg)
+            elif kind == "chat":
+                if "chat" not in granted:
+                    channel.send_msg({"type": "error",
+                                      "error": "未授予会话聊天权限"})
+                else:
+                    text = payload.decode("utf-8", "replace")[:MAX_CHAT]
+                    if text.strip():
+                        self.received_chats.append(
+                            {"from": self._peer_name, "text": text,
+                             "ts": time.strftime("%H:%M:%S")})
+                        # 日志只记字数，绝不记聊天内容
+                        self.log.add("chat_received", chars=len(text))
+                    channel.send_msg({"type": "chat_ack"})
+            elif kind == "file_list":
+                if "files" not in granted:
+                    channel.send_msg({"type": "error",
+                                      "error": "未授予文件权限，不能浏览目录"})
+                else:
+                    try:
+                        root = self.config.file_root or \
+                            self.config.receive_dir
+                        Path(root).mkdir(parents=True, exist_ok=True)
+                        listing = list_shared_dir(root, msg.get("path", ""))
+                        channel.send_msg({"type": "file_list_ack",
+                                          **listing})
+                    except (ValueError, OSError) as e:
+                        channel.send_msg({"type": "error", "error": str(e)})
             elif kind == "lock":
                 if "control" not in granted:
                     channel.send_msg({"type": "error",
@@ -835,6 +926,7 @@ class RemoteClient:
         self.permissions: set = set()
         self.peer: dict = {}
         self.clipboard = ClipboardSync()
+        self.received_chats: list[dict] = []
         self.stats = ConnectionStats()
         self.device_book = device_book
         self.log = log
@@ -881,6 +973,17 @@ class RemoteClient:
         hello = RemoteHost._recv_line(sock)
         if hello.get("magic") != MAGIC:
             raise ConnectionError("对方不是小狗远程")
+        # 校验被控端指纹确由其身份公钥派生，防冒充
+        try:
+            derived = secure.fingerprint_of(
+                bytes.fromhex(hello.get("identity_pub", "")))
+        except ValueError:
+            derived = ""
+        if derived and hello.get("fingerprint") and \
+                normalize_fingerprint(derived) != \
+                normalize_fingerprint(hello["fingerprint"]):
+            sock.close()
+            raise PermissionError("对方指纹与身份公钥不一致，疑似冒充，已拒绝")
         eph_priv = secrets.token_bytes(32)
         transcript = (hello["nonce"] + self.name
                       + self.identity.public.hex()).encode()
@@ -939,6 +1042,12 @@ class RemoteClient:
                     with self._frames_cond:
                         self._frames.clear()  # 切屏后丢弃旧屏待显示帧
                     self._inbox.put((msg, payload))
+                elif kind == "chat":
+                    text = payload.decode("utf-8", "replace")[:MAX_CHAT]
+                    self.received_chats.append(
+                        {"from": msg.get("from", ""), "text": text,
+                         "ts": time.strftime("%H:%M:%S")})
+                    self._inbox.put((msg, payload))
                 elif kind == "error" and self._file_waiter:
                     self._file_waiter.put((msg, payload))
                 else:
@@ -982,6 +1091,35 @@ class RemoteClient:
 
     def send_input(self, event: dict) -> None:
         self._send({"type": "input", "event": event})
+
+    def send_chat(self, text: str) -> bool:
+        """会话聊天（需被控端授予 chat 权限；内容不落盘）。"""
+        text = str(text or "").strip()
+        if not text:
+            return False
+        if len(text) > MAX_CHAT:
+            raise ValueError(f"聊天消息超过 {MAX_CHAT} 字上限")
+        self._send({"type": "chat"}, text.encode())
+        return True
+
+    def list_remote_files(self, path: str = "", timeout: float = 10) -> dict:
+        """浏览被控端共享目录（需 files 权限；根外路径对方会拒绝）。"""
+        self._send({"type": "file_list", "path": path})
+        deadline = time.time() + timeout
+        stash = []
+        try:
+            while time.time() < deadline:
+                msg, payload = self.recv(
+                    timeout=max(0.5, deadline - time.time()))
+                if msg.get("type") == "file_list_ack":
+                    return msg
+                if msg.get("type") == "error":
+                    raise PermissionError(msg.get("error", "目录浏览被拒绝"))
+                stash.append((msg, payload))
+            raise TimeoutError("目录浏览超时")
+        finally:
+            for item in stash:
+                self._inbox.put(item)
 
     def send_clipboard(self, text: str) -> bool:
         if not self.clipboard.should_send(text):
