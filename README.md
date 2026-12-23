@@ -7,7 +7,7 @@
 > ⚠️ 安全提醒：只把验证码给认识的人。陌生人（自称客服/公安/退款）
 > 让你装远程软件并报验证码，多半是诈骗，一律拒绝。
 
-## 功能（v1.2.0）
+## 功能（v1.3.0）
 
 - **设备发现**：UDP 广播自动发现同局域网设备，也可手动输 IP
 - **配对**：9 位设备码（身份公钥派生，稳定不变）+ 6 位动态验证码
@@ -60,6 +60,16 @@
   标准库没有，引入前不假装有声
 - **加密**：X25519 临时密钥 + SHAKE-256 流加密 + HMAC 防篡改
   （标准库自研组合，非 TLS、未经审计；身份指纹可核对）
+- **会话聊天（v1.3，学 AnyDesk/TeamViewer）**：chat 独立权限（确认弹窗
+  可勾选，只读模式默认含聊天），双向消息、2000 字上限，内容不落盘、
+  日志只记字数；GUI 双端聊天框 + CLI connect --chat
+- **可信设备名单（v1.3，学 RustDesk ID 白名单）**：host --trusted <指纹>
+  可重复，非空时名单外设备在确认弹窗前直接拒绝；指纹改由对方身份公钥
+  派生校验（不再信任自报值，防冒充），控制端也校验被控端指纹
+- **共享目录浏览（v1.3，学 AnyDesk/CrossDesk 双栏文件）**：需 files 权限，
+  只列共享根（--file-root，默认接收目录）内文件，.. 穿越/根外路径拒绝，
+  不暴露根外绝对路径；CLI connect --list-files、GUI 浏览按钮。
+  仍是单向发送队列+目录列表，无拖放/远程下载
 - **连接日志**、一键断开、远程锁屏（需控制权限）、连接状态彩色横幅
 - 无人值守固定密码：默认关，代码层支持，开启前请设强密码并知风险
 
@@ -80,10 +90,12 @@ python puppy_remote.py log --export log.csv --format csv  # 日志导出
 python puppy_remote.py displays           # 本机画面源
 python puppy_remote.py recording-info session.puprec
 python puppy_remote.py recording-extract session.puprec frames/
+python puppy_remote.py host --trusted <对方指纹> --file-root ~/共享文件夹
+python puppy_remote.py connect 192.168.1.20 --code 123456 --chat "你好" --list-files ""
 python puppy_remote.py identity / doctor / log / version
 ```
 
-两台电脑装同一软件（建议同为 v1.2.0，文件续传握手需两端一致）：
+两台电脑装同一软件（建议同为 v1.3.0，聊天/目录浏览需两端一致）：
 被控端开启后把设备码/验证码告诉对方，控制端输对方 IP + 验证码，
 被控端弹窗勾好权限点允许即可。
 
@@ -93,16 +105,16 @@ python puppy_remote.py identity / doctor / log / version
 - 画面是 JPEG 帧非 H.264 硬件编码，帧率/延迟不及 RustDesk/Sunshine
 - 远程声音未做（缺回环捕获+Opus，见上）；隐私屏仅 Windows 真可用，
   且不能阻断本地键鼠输入（需驱动）；多屏坐标 macOS/Wayland 未枚举
-- 文件是单向发送队列+进度续传，无 CrossDesk/AnyDesk 式双栏目录浏览/拖放；
+- 文件是单向发送队列+进度续传+共享目录列表，无 CrossDesk/AnyDesk 式双栏拖放/远程下载；
   队列暂停为协作式（下一分块中止），非协议级即时暂停
 - macOS/Linux 键鼠注入受系统权限限制（见上）；加密未经第三方审计
-- v1.2.0 验证范围：33 个自动化测试 + 双实例本地回环自用实测 +
+- v1.3.0 验证范围：39 个自动化测试（含聊天/可信名单/目录穿越拒绝回环）+ 双实例本地回环自用实测 +
   GUI Xvfb 离屏截图；未做真机双机（Windows/macOS）实测
 
 ## 开发
 
 ```bash
-python -m unittest discover -s tests -v   # 33 个测试
+python -m unittest discover -s tests -v   # 39 个测试
 python build.py   # PyInstaller 打包
 ```
 

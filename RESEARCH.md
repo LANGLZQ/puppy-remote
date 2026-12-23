@@ -99,3 +99,23 @@
 广告、会员限速/限画质、账号绑定与云端地址簿、免密/静默无人值守
 默认开、把验证码/密码/访问码存进地址簿或日志。开源只学优点自写，
 未复制 RustDesk（AGPL）等任何代码。
+
+---
+# v1.3.0 早轮调研（2026-12-23，browser.search 实查，只学思路不抄代码）
+来源：RustDesk 1.5.0–1.5.5 发布汇总（starstruk/neowin/openpick：ID
+白名单、临时密码轮换、请求批准、剪贴板模式）、AnyDesk 功能页（会话
+聊天/双栏文件/隐私屏）、ToDesk 鸿蒙 PC 实测（掘金：文件互传双栏/
+触控/隐私屏/权限勾选）、开源远程横评（hotrepo：TailRemote/CrossDesk/
+RustDesk/Sunshine、tidyhow CrossDesk：双栏文件/DeskHub）、Android
+远程横评（remotewing/trendswheel：Sunshine+Moonlight 低延迟）。
+| 对象 | 抽的优点 | 落地 |
+|---|---|---|
+| RustDesk 1.5 | ID 白名单、请求批准、临时密码轮换 | 可信指纹名单（确认前拒绝）；验证码模型不变 |
+| AnyDesk | 会话聊天、双栏 File Manager、隐私屏 | 会话聊天（独立权限）、共享目录列表 |
+| ToDesk/向日葵 | 文件互传双栏、权限勾选、隐私屏 | 目录浏览权限门控；勾选/隐私屏已有 |
+| CrossDesk | 双栏文件+任务、LAN 直连 IP | 共享根列表+穿越拒绝（拖放/下载未做） |
+| TeamViewer | 会话聊天、画质档、事件日志 | 聊天；画质/日志已有 |
+| Sunshine/Moonlight/Deskflow | 低延迟统计、键鼠共享 | 已有统计/KVM，本轮不重复 |
+没做：公网中继/打洞、H.264 硬编、远程声音、双栏拖放与远程下载、
+虚拟屏/驱动级输入阻断。不学免密连接/账号绑定/会员限速/存验证码。
+开源只学优点自写，未复制 RustDesk(AGPL)/CrossDesk(GPL) 等任何代码。

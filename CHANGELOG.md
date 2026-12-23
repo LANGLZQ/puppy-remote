@@ -1,5 +1,17 @@
 # 更新日志
 
+## v1.3.0 (2026-12-23 早轮)
+广搜 RustDesk 1.5/AnyDesk/向日葵/ToDesk/TeamViewer/Deskflow/Sunshine/
+CrossDesk 逐家抽优点落地（见 RESEARCH.md），安全模型不削弱：
+- 会话聊天：chat 独立权限（确认弹窗勾选、只读含聊天）、双向、2000 字
+  上限、内容不落盘不进日志（只记字数），GUI 双端+CLI --chat。
+- 可信设备名单：--trusted 指纹白名单，名单外在确认前拒绝并记日志；
+  指纹改由身份公钥派生校验（修复自报指纹可冒充），控制端同步校验。
+- 共享目录浏览：files 权限门控、共享根内列表、穿越/根外拒绝、
+  不暴露根外路径，CLI --list-files + GUI 按钮。
+- 测试 33 → 39 个全过（聊天权限拒绝、可信名单放行/拒绝、目录穿越、
+  错验证码仍拒）；本地回环真跑+GUI Xvfb 冒烟；未连真实外部设备。
+
 ## v1.2.0 (2026-12-22)
 广搜 RustDesk（重点）/AnyDesk/向日葵/ToDesk/TeamViewer 后逐家抽
 优点落地（见 RESEARCH.md），安全模型不削弱：
